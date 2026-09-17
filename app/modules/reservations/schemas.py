@@ -9,13 +9,14 @@ class ReservationBase(BaseModel):
     end_time: datetime
 
 class ReservationCreate(ReservationBase):
+    user_id: int
     slot_id: int
 
 class ReservationResponse(ReservationBase):
     id: int
     user_id: int
     slot_id: int
-    total_price: float
+    total_price: Optional[float] = 0.0
     status: str
     created_at: datetime
     user: Optional[UserResponse] = None
