@@ -1,14 +1,13 @@
 from fastapi import FastAPI
 from app.core.database import engine, Base
 
-# 1. Import toàn bộ Models để SQLAlchemy ghi nhận cấu trúc bảng
-from app.modules.users import models as user_models
-from app.modules.parking import models as parking_models
-from app.modules.reservations import models as reservation_models
+import app.modules.users.models
+import app.modules.parking.models
+import app.modules.reservations.models
 
 from app.modules.users.router import router as user_router
+from app.modules.parking.router import router as parking_router
 
-# 2. Khởi tạo toàn bộ các bảng dưới CSDL PostgreSQL
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -18,7 +17,8 @@ app = FastAPI(
 )
 
 app.include_router(user_router)
+app.include_router(parking_router)
 
-@app.get("/")
+@app.get("/", tags=["Health Check"])
 def root():
     return {"message": "Chào mừng đến với Smart Parking API!"}
