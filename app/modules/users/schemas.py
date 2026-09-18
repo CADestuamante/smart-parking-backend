@@ -4,8 +4,8 @@ from datetime import datetime
 
 class UserBase(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=100)
-    phone: str = Field(..., pattern=r"^\d{10,11}$")
-    email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(None, pattern=r"^\d{10,11}$")
+    email: EmailStr
     role: Optional[str] = "driver"
 
 class UserCreate(UserBase):
@@ -17,3 +17,11 @@ class UserResponse(UserBase):
 
     class Config:
         from_attributes = True
+
+# Schemas dành riêng cho JWT Token
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+class TokenData(BaseModel):
+    email: Optional[str] = None
