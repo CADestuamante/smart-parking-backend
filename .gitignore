@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .env
 .vscode/
+test_smart_parking.db
+.pytest_cache/

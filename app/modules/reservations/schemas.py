@@ -1,26 +1,21 @@
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
-from app.modules.parking.schemas import ParkingSlotResponse
-from app.modules.users.schemas import UserResponse
+from typing import Optional
+from decimal import Decimal
 
 class ReservationBase(BaseModel):
-    start_time: datetime
-    end_time: datetime
+    slot_id: int = Field(..., description="ID vị trí ô đỗ xe")
+    start_time: datetime = Field(..., description="Thời gian bắt đầu gửi xe")
+    end_time: datetime = Field(..., description="Thời gian dự kiến lấy xe")
 
 class ReservationCreate(ReservationBase):
-    user_id: int
-    slot_id: int
+    hourly_rate: Optional[Decimal] = Field(Decimal("20000.00"), gt=0, description="Giá gửi xe 1 giờ")
 
 class ReservationResponse(ReservationBase):
     id: int
     user_id: int
-    slot_id: int
-    total_price: Optional[float] = 0.0
+    total_price: float
     status: str
     created_at: datetime
-    user: Optional[UserResponse] = None
-    slot: Optional[ParkingSlotResponse] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

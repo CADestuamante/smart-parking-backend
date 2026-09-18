@@ -2,11 +2,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import jwt, JWTError
 from passlib.context import CryptContext
+from app.core.config import settings
 
 # Cấu hình JWT & Password Hashing
-SECRET_KEY = "smart_parking_secret_key_change_this_in_production"  # Khóa bảo mật
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # Token có hiệu lực 24 giờ
+SECRET_KEY = settings.SECRET_KEY
+ALGORITHM = settings.ALGORITHM
+ACCESS_TOKEN_EXPIRE_MINUTES = settings.ACCESS_TOKEN_EXPIRE_MINUTES
+
+if not SECRET_KEY:
+    raise RuntimeError("SECRET_KEY chưa được cấu hình trong biến môi trường")
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 

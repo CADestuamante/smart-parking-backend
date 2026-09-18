@@ -46,7 +46,7 @@ def create_parking_slot(db: Session, slot: schemas.ParkingSlotCreate):
 def get_parking_slots(db: Session, lot_id: int = None, skip: int = 0, limit: int = 100):
     query = db.query(ParkingSlot)
     if lot_id:
-        query = query.filter(ParkingSlot.lot_id == lot_id)
+        query = query.filter(ParkingSlot.parking_lot_id == lot_id)
     return query.offset(skip).limit(limit).all()
 
 def get_parking_slot(db: Session, slot_id: int):

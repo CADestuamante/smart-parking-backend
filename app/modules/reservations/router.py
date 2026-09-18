@@ -1,68 +1,92 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List
+
 from app.core.database import get_db
+from app.modules.users.router import get_current_user
+from app.modules.users.models import User
 from app.modules.reservations import crud, schemas
-from app.modules.users.crud import get_user_by_id
-from app.modules.parking.crud import get_parking_slot
 
 router = APIRouter(prefix="/reservations", tags=["Reservations"])
 
 @router.post("/", response_model=schemas.ReservationResponse, status_code=status.HTTP_201_CREATED)
-def create_reservation(reservation: schemas.ReservationCreate, db: Session = Depends(get_db)):
-    # 1. Kiểm tra thời gian kết thúc phải lớn hơn thời gian bắt đầu
-    if reservation.end_time <= reservation.start_time:
+def create_reservation(
+    reservation: schemas.ReservationCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if reservation.start_time.tzinfo is None or reservation.end_time.tzinfo is None:
+        raise HTTPException(status_code=400, detail="Thời gian phải bao gồm múi giờ")
+    if reservation.start_time >= reservation.end_time:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="Thời gian kết thúc phải lớn hơn thời gian bắt đầu"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Thời gian bắt đầu phải trước thời gian kết thúc"
         )
 
-    # 2. Kiểm tra Người dùng có tồn tại không
-    if not get_user_by_id(db, user_id=reservation.user_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, 
-            detail="Người dùng (user_id) không tồn tại"
-        )
-    
-    # 3. Kiểm tra Vị trí đỗ xe có tồn tại không
-    slot = get_parking_slot(db, slot_id=reservation.slot_id)
-    if not slot:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, 
-            detail="Vị trí đỗ xe (slot_id) không tồn tại"
-        )
-    
-    # 4. Kiểm tra Vị trí đỗ xe có đang trống (available) hay không
-    if slot.status != "available":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail=f"Vị trí đỗ xe này đang ở trạng thái '{slot.status}', không thể đặt chỗ"
-        )
-    
-    # 5. Tiến hành tạo đơn đặt chỗ và tính tiền dựa trên giá theo giờ của slot
-    return crud.create_reservation(db=db, reservation=reservation, price_per_hour=slot.price_per_hour)
+    try:
+        return crud.create_reservation(db=db, reservation=reservation, user_id=current_user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-@router.get("/", response_model=List[schemas.ReservationResponse])
-def read_reservations(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return crud.get_reservations(db=db, skip=skip, limit=limit)
+@router.get("/me", response_model=List[schemas.ReservationResponse])
+def get_my_reservations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    return crud.get_user_reservations(db=db, user_id=current_user.id)
 
 @router.get("/{reservation_id}", response_model=schemas.ReservationResponse)
-def read_reservation(reservation_id: int, db: Session = Depends(get_db)):
-    db_res = crud.get_reservation(db=db, reservation_id=reservation_id)
-    if not db_res:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn đặt chỗ")
-    return db_res
+def get_reservation_detail(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    res = crud.get_reservation_by_id(db=db, reservation_id=reservation_id)
+    if not res or res.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy đơn đặt chỗ"
+        )
+    return res
 
-@router.put("/{reservation_id}", response_model=schemas.ReservationResponse)
-def update_reservation(reservation_id: int, reservation: schemas.ReservationCreate, db: Session = Depends(get_db)):
-    updated = crud.update_reservation(db=db, reservation_id=reservation_id, reservation_data=reservation)
-    if not updated:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn đặt chỗ để cập nhật")
-    return updated
+@router.put("/{reservation_id}/check-in", response_model=schemas.ReservationResponse)
+def check_in_reservation(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    res = crud.check_in(db=db, reservation_id=reservation_id, user_id=current_user.id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể Check-in (Đơn không tồn tại hoặc trạng thái không phải CONFIRMED)"
+        )
+    return res
 
-@router.delete("/{reservation_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_reservation(reservation_id: int, db: Session = Depends(get_db)):
-    deleted = crud.delete_reservation(db=db, reservation_id=reservation_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn đặt chỗ để xóa")
-    return None
+@router.put("/{reservation_id}/check-out", response_model=schemas.ReservationResponse)
+def check_out_reservation(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    res = crud.check_out(db=db, reservation_id=reservation_id, user_id=current_user.id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể Check-out (Đơn không tồn tại hoặc chưa Check-in)"
+        )
+    return res
+
+@router.put("/{reservation_id}/cancel", response_model=schemas.ReservationResponse)
+def cancel_reservation(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    res = crud.cancel_reservation(db=db, reservation_id=reservation_id, user_id=current_user.id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Không thể hủy đơn đặt chỗ này"
+        )
+    return res

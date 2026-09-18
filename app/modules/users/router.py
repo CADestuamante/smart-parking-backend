@@ -3,6 +3,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from typing import List
 from jose import JWTError, jwt
+from passlib.exc import UnknownHashError
 
 from app.core.database import get_db
 from app.core.security import (
@@ -37,20 +38,31 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise credentials_exception
     return user
 
+def require_admin(current_user: models.User = Depends(get_current_user)):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bạn không có quyền thực hiện thao tác này")
+    return current_user
+
 @router.post("/", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
 def create_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
     db_user = db.query(models.User).filter(models.User.email == user.email).first()
     if db_user:
         raise HTTPException(status_code=400, detail="Email này đã được đăng ký")
     
-    # Mã hóa mật khẩu trước khi lưu
+    user.role = "driver"
     user.password = hash_password(user.password)
     return crud.create_user(db=db, user=user)
 
 @router.post("/login", response_model=schemas.Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.email == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    password_valid = False
+    if user:
+        try:
+            password_valid = verify_password(form_data.password, user.hashed_password)
+        except (UnknownHashError, ValueError):
+            password_valid = False
+    if not password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email hoặc mật khẩu không chính xác",
@@ -65,18 +77,18 @@ def get_me(current_user: models.User = Depends(get_current_user)):
     return current_user
 
 @router.get("/", response_model=List[schemas.UserResponse])
-def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):
     return crud.get_users(db=db, skip=skip, limit=limit)
 
 @router.get("/{user_id}", response_model=schemas.UserResponse)
-def read_user(user_id: int, db: Session = Depends(get_db)):
+def read_user(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):
     db_user = crud.get_user_by_id(db, user_id=user_id)
     if not db_user:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
     return db_user
 
 @router.put("/{user_id}", response_model=schemas.UserResponse)
-def update_user(user_id: int, user: schemas.UserCreate, db: Session = Depends(get_db)):
+def update_user(user_id: int, user: schemas.UserCreate, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):
     user.password = hash_password(user.password)
     updated_user = crud.update_user(db=db, user_id=user_id, user_data=user)
     if not updated_user:
@@ -84,7 +96,7 @@ def update_user(user_id: int, user: schemas.UserCreate, db: Session = Depends(ge
     return updated_user
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: int, db: Session = Depends(get_db)):
+def delete_user(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):
     deleted = crud.delete_user(db=db, user_id=user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng để xóa")

@@ -11,8 +11,7 @@ class User(Base):
     phone = Column(String(15), unique=True, index=True, nullable=True)
     email = Column(String(100), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
-    role = Column(String(20), default="driver")  # driver / admin
+    role = Column(String(20), default="driver")
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
-    # Quan hệ 1-N với bảng reservations
     reservations = relationship("Reservation", back_populates="user")
