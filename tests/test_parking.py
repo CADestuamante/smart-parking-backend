@@ -2,6 +2,7 @@ def test_parking_crud_requires_admin(client, auth_headers):
     payload = {
         "name": "Admin Parking",
         "address": "2 Test Street",
+        "district": "Hai Chau",
         "latitude": 10.78,
         "longitude": 106.70,
         "total_slots": 10,
@@ -15,6 +16,10 @@ def test_parking_crud_requires_admin(client, auth_headers):
     lot = created.json()
     assert lot["name"] == "Admin Parking"
 
+    approved = client.put(f"/parking/lots/{lot['id']}/approve", headers=auth_headers["admin"])
+    assert approved.status_code == 200
+    assert approved.json()["available_slots"] == 10
+
     updated = client.put(
         f"/parking/lots/{lot['id']}",
         json={**payload, "name": "Updated Parking"},
@@ -27,39 +32,18 @@ def test_parking_crud_requires_admin(client, auth_headers):
     assert deleted.status_code == 204
 
 
-def test_slot_crud_and_filter(client, auth_headers, parking_setup):
-    lot, slot = parking_setup
-
-    response = client.get(f"/parking/slots/?lot_id={lot['id']}")
+def test_parking_lot_tracks_available_slots(client, auth_headers, parking_setup):
+    lot = parking_setup
+    response = client.get(f"/parking/lots/{lot['id']}")
     assert response.status_code == 200
-    assert len(response.json()) == 1
-    assert response.json()[0]["parking_lot_id"] == lot["id"]
-    assert response.json()[0]["is_available"] is True
+    assert response.json()["available_slots"] == 2
 
-    updated = client.put(
-        f"/parking/slots/{slot['id']}",
-        json={
-            "parking_lot_id": lot["id"],
-            "slot_number": "A02",
-            "price_per_hour": 25000,
-            "is_available": False,
-        },
-        headers=auth_headers["admin"],
-    )
-    assert updated.status_code == 200
-    assert updated.json()["slot_number"] == "A02"
-    assert updated.json()["is_available"] is False
+def test_parking_lots_can_be_filtered_by_district(client, auth_headers, parking_setup):
+    thanh_khe = client.get("/parking/lots/?district=thanh khe")
+    assert thanh_khe.status_code == 200
+    assert len(thanh_khe.json()) == 1
+    assert thanh_khe.json()[0]["district"] == "Thanh Khe"
 
-
-def test_slot_requires_existing_lot(client, auth_headers):
-    response = client.post(
-        "/parking/slots/",
-        json={
-            "parking_lot_id": 99999,
-            "slot_number": "Z99",
-            "price_per_hour": 20000,
-            "is_available": True,
-        },
-        headers=auth_headers["admin"],
-    )
-    assert response.status_code == 404
+    hai_chau = client.get("/parking/lots/?district=Hai Chau")
+    assert hai_chau.status_code == 200
+    assert hai_chau.json() == []

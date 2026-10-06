@@ -7,7 +7,7 @@ def create_user(db: Session, user: schemas.UserCreate):
         phone=user.phone,
         email=user.email,
         hashed_password=user.password,  # Lưu mật khẩu đã được mã hóa vào CSDL
-        role=user.role
+        role=user.role.upper()
     )
     db.add(db_user)
     db.commit()
@@ -29,7 +29,7 @@ def update_user(db: Session, user_id: int, user_data: schemas.UserCreate):
     db_user.phone = user_data.phone
     db_user.email = user_data.email
     db_user.hashed_password = user_data.password
-    db_user.role = user_data.role
+    db_user.role = user_data.role.upper()
     
     db.commit()
     db.refresh(db_user)

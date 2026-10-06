@@ -1,21 +1,46 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import List
 from app.core.database import get_db
 from app.modules.users.models import User
-from app.modules.users.router import require_admin
+from app.modules.users.router import get_current_user, require_admin, require_manager
 from app.modules.parking import crud, schemas
+from app.modules.audit.crud import record_audit
 
 router = APIRouter(prefix="/parking", tags=["Parking"])
 
 # --- ENDPOINTS BÃI ĐỖ XE (LOTS) ---
 @router.post("/lots/", response_model=schemas.ParkingLotResponse, status_code=status.HTTP_201_CREATED)
-def create_lot(lot: schemas.ParkingLotCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return crud.create_parking_lot(db=db, lot=lot)
+def create_lot(
+    lot: schemas.ParkingLotCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in {"ADMIN", "MANAGER"}:
+        raise HTTPException(status_code=403, detail="Chỉ ADMIN hoặc MANAGER mới được đăng ký bãi")
+    owner_id = current_user.id if current_user.role == "MANAGER" else None
+    return crud.create_parking_lot(db=db, lot=lot, owner_id=owner_id)
 
 @router.get("/lots/", response_model=List[schemas.ParkingLotResponse])
-def read_lots(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return crud.get_parking_lots(db=db, skip=skip, limit=limit)
+def read_lots(
+    skip: int = 0,
+    limit: int = 100,
+    district: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return crud.get_parking_lots(db=db, skip=skip, limit=limit, district=district)
+
+@router.get("/lots/manage", response_model=List[schemas.ParkingLotResponse])
+def read_manageable_lots(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = db.query(crud.ParkingLot)
+    if current_user.role == "MANAGER":
+        query = query.filter(crud.ParkingLot.owner_id == current_user.id)
+    elif current_user.role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Bạn không có quyền xem danh sách quản lý")
+    return query.all()
 
 @router.get("/lots/{lot_id}", response_model=schemas.ParkingLotResponse)
 def read_lot(lot_id: int, db: Session = Depends(get_db)):
@@ -25,49 +50,36 @@ def read_lot(lot_id: int, db: Session = Depends(get_db)):
     return db_lot
 
 @router.put("/lots/{lot_id}", response_model=schemas.ParkingLotResponse)
-def update_lot(lot_id: int, lot: schemas.ParkingLotCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    updated_lot = crud.update_parking_lot(db=db, lot_id=lot_id, lot_data=lot)
+def update_lot(lot_id: int, lot: schemas.ParkingLotCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role not in {"ADMIN", "MANAGER"}:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền cập nhật bãi")
+    owner_id = current_user.id if current_user.role == "MANAGER" else None
+    updated_lot = crud.update_parking_lot(db=db, lot_id=lot_id, lot_data=lot, owner_id=owner_id)
     if not updated_lot:
         raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe để cập nhật")
     return updated_lot
+
+@router.put("/lots/{lot_id}/approve", response_model=schemas.ParkingLotResponse)
+def approve_lot(lot_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    lot = crud.approve_parking_lot(db=db, lot_id=lot_id, approved=True)
+    if not lot:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe")
+    record_audit(db, admin.id, "APPROVE_PARKING_LOT", "PARKING_LOT", lot_id)
+    db.commit()
+    return lot
+
+@router.put("/lots/{lot_id}/reject", response_model=schemas.ParkingLotResponse)
+def reject_lot(lot_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    lot = crud.approve_parking_lot(db=db, lot_id=lot_id, approved=False)
+    if not lot:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe")
+    record_audit(db, admin.id, "REJECT_PARKING_LOT", "PARKING_LOT", lot_id)
+    db.commit()
+    return lot
 
 @router.delete("/lots/{lot_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_lot(lot_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     deleted = crud.delete_parking_lot(db=db, lot_id=lot_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe để xóa")
-    return None
-
-
-# --- ENDPOINTS VỊ TRÍ ĐỖ (SLOTS) ---
-@router.post("/slots/", response_model=schemas.ParkingSlotResponse, status_code=status.HTTP_201_CREATED)
-def create_slot(slot: schemas.ParkingSlotCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    db_lot = crud.get_parking_lot(db=db, lot_id=slot.parking_lot_id)
-    if not db_lot:
-        raise HTTPException(status_code=404, detail="Bãi đỗ xe (lot_id) không tồn tại")
-    return crud.create_parking_slot(db=db, slot=slot)
-
-@router.get("/slots/", response_model=List[schemas.ParkingSlotResponse])
-def read_slots(lot_id: Optional[int] = None, skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    return crud.get_parking_slots(db=db, lot_id=lot_id, skip=skip, limit=limit)
-
-@router.get("/slots/{slot_id}", response_model=schemas.ParkingSlotResponse)
-def read_slot(slot_id: int, db: Session = Depends(get_db)):
-    db_slot = crud.get_parking_slot(db=db, slot_id=slot_id)
-    if not db_slot:
-        raise HTTPException(status_code=404, detail="Không tìm thấy vị trí đỗ xe")
-    return db_slot
-
-@router.put("/slots/{slot_id}", response_model=schemas.ParkingSlotResponse)
-def update_slot(slot_id: int, slot: schemas.ParkingSlotCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    updated_slot = crud.update_parking_slot(db=db, slot_id=slot_id, slot_data=slot)
-    if not updated_slot:
-        raise HTTPException(status_code=404, detail="Không tìm thấy vị trí đỗ xe để cập nhật")
-    return updated_slot
-
-@router.delete("/slots/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_slot(slot_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    deleted = crud.delete_parking_slot(db=db, slot_id=slot_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Không tìm thấy vị trí đỗ xe để xóa")
     return None

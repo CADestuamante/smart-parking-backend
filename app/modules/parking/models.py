@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Float, DateTime, UniqueConstraint
+from sqlalchemy import CheckConstraint, Column, Float, ForeignKey, Integer, String, DateTime
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.core.database import Base
@@ -6,26 +6,25 @@ from app.core.database import Base
 class ParkingLot(Base):
     __tablename__ = "parking_lots"
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(100), nullable=False)
-    address = Column(String(255), nullable=False)
-    total_slots = Column(Integer, default=0)
-    latitude = Column(Float, nullable=True)
-    longitude = Column(Float, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    id: int = Column(Integer, primary_key=True, index=True)
+    name: str = Column(String(100), nullable=False)
+    address: str = Column(String(255), nullable=False)
+    district: str | None = Column(String(50), nullable=True, index=True)
+    total_slots: int = Column(Integer, default=0, nullable=False)
+    available_slots: int = Column(Integer, default=0, nullable=False)
+    status: str = Column(String(20), default="PENDING", nullable=False)
+    latitude: float | None = Column(Float, nullable=True)
+    longitude: float | None = Column(Float, nullable=True)
+    owner_id: int | None = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at: datetime = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
-    slots = relationship("ParkingSlot", back_populates="parking_lot")
+    reservations = relationship("Reservation", back_populates="parking_lot")
+    owner = relationship("User", back_populates="parking_lots")
 
-class ParkingSlot(Base):
-    __tablename__ = "parking_slots"
-
-    id = Column(Integer, primary_key=True, index=True)
-    slot_number = Column(String(20), nullable=False)
-    is_available = Column(Boolean, default=True)
-    price_per_hour = Column(Float, nullable=False, default=20000.0)
-    parking_lot_id = Column(Integer, ForeignKey("parking_lots.id"), nullable=False)
-
-    parking_lot = relationship("ParkingLot", back_populates="slots")
-    reservations = relationship("Reservation", back_populates="slot")
-
-    __table_args__ = (UniqueConstraint("parking_lot_id", "slot_number", name="uq_parking_slot_number"),)
+    __table_args__ = (
+        CheckConstraint("available_slots >= 0", name="ck_parking_lots_available_slots_non_negative"),
+        CheckConstraint(
+            "status IN ('PENDING', 'APPROVED', 'REJECTED')",
+            name="ck_parking_lots_status",
+        ),
+    )
