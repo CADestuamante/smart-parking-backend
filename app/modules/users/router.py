@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from typing import List
@@ -39,7 +39,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise credentials_exception
         
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None:
+    if user is None or not user.is_active:
         raise credentials_exception
     return user
 
@@ -81,6 +81,8 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     if len(recent_attempts) >= LOGIN_MAX_ATTEMPTS:
         raise HTTPException(status_code=429, detail="Quá nhiều lần đăng nhập sai, vui lòng thử lại sau 15 phút")
     user = db.query(models.User).filter(models.User.email == form_data.username).first()
+    if user is not None and not user.is_active:
+        raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa")
     password_valid = False
     if user:
         try:
@@ -121,8 +123,75 @@ def get_me(current_user: models.User = Depends(get_current_user)):
     return current_user
 
 @router.get("/", response_model=List[schemas.UserResponse])
-def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):
-    return crud.get_users(db=db, skip=skip, limit=limit)
+def read_users(
+    skip: int = 0,
+    limit: int = 100,
+    role: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_admin),
+):
+    if role is not None and role not in {"ADMIN", "MANAGER", "DRIVER"}:
+        raise HTTPException(status_code=400, detail="Vai trò không hợp lệ")
+    return crud.get_users(db=db, skip=skip, limit=limit, role=role)
+
+@router.patch("/drivers/{user_id}", response_model=schemas.UserResponse)
+def update_driver(
+    user_id: int,
+    user_data: schemas.DriverUpdate,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    duplicate_email = db.query(models.User).filter(
+        models.User.email == user_data.email,
+        models.User.id != user_id,
+    ).first()
+    duplicate_phone = db.query(models.User).filter(
+        models.User.phone == user_data.phone,
+        models.User.phone.isnot(None),
+        models.User.id != user_id,
+    ).first()
+    if duplicate_email or duplicate_phone:
+        raise HTTPException(status_code=409, detail="Email hoặc số điện thoại đã được sử dụng")
+    driver = crud.update_driver(db, user_id=user_id, user_data=user_data)
+    if not driver:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài xế")
+    from app.modules.audit.crud import record_audit
+    record_audit(db, admin.id, "UPDATE_DRIVER", "USER", driver.id)
+    db.commit()
+    return driver
+
+@router.delete("/drivers/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_driver(
+    user_id: int,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    try:
+        deleted = crud.delete_driver(db, user_id=user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài xế")
+    from app.modules.audit.crud import record_audit
+    record_audit(db, admin.id, "DELETE_DRIVER", "USER", user_id)
+    db.commit()
+    return None
+
+@router.patch("/drivers/{user_id}/status", response_model=schemas.UserResponse)
+def set_driver_status(
+    user_id: int,
+    status_update: schemas.DriverStatusUpdate,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    driver = crud.set_driver_active(db, user_id=user_id, is_active=status_update.is_active)
+    if not driver:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài xế")
+    from app.modules.audit.crud import record_audit
+    action = "UNLOCK_DRIVER" if driver.is_active else "LOCK_DRIVER"
+    record_audit(db, admin.id, action, "USER", driver.id)
+    db.commit()
+    return driver
 
 @router.get("/{user_id}", response_model=schemas.UserResponse)
 def read_user(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(require_admin)):

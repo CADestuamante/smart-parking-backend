@@ -15,8 +15,17 @@ class AdminUserCreate(UserBase):
     role: str = Field(..., pattern="^(ADMIN|MANAGER|DRIVER)$")
     password: str = Field(..., min_length=6)
 
+class DriverUpdate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+    phone: Optional[str] = Field(None, pattern=r"^\d{10,11}$")
+    email: EmailStr
+
+class DriverStatusUpdate(BaseModel):
+    is_active: bool
+
 class UserResponse(UserBase):
     id: int
+    is_active: bool
     reputation_score: int
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)

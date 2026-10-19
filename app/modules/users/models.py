@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, Integer, String, DateTime
+from sqlalchemy import Boolean, CheckConstraint, Column, Integer, String, DateTime
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.core.database import Base
@@ -12,6 +12,7 @@ class User(Base):
     email: str = Column(String(100), unique=True, index=True, nullable=False)
     hashed_password: str = Column(String(255), nullable=False)
     role: str = Column(String(20), default="DRIVER", nullable=False)
+    is_active: bool = Column(Boolean, default=True, nullable=False)
     reputation_score: int = Column(Integer, default=100, nullable=False)
     created_at: datetime = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 

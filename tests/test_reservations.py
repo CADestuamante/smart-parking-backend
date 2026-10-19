@@ -1,13 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
 
-def reservation_payload(parking_lot_id, start=None, end=None):
-    start = start or datetime.now(timezone.utc) + timedelta(hours=1)
-    end = end or start + timedelta(hours=2)
+def reservation_payload(parking_lot_id):
     return {
         "parking_lot_id": parking_lot_id,
-        "start_time": start.isoformat(),
-        "end_time": end.isoformat(),
         "license_plate": "30A-12345",
         "guest_phone": "0900000001",
         "hourly_rate": "20000.00",
@@ -27,7 +23,7 @@ def test_create_and_list_my_reservation(client, auth_headers, parking_setup):
     assert reservation["parking_lot_id"] == lot["id"]
     assert reservation["status"] == "HOLDING"
     assert len(reservation["booking_code"]) == 4
-    assert reservation["total_price"] == 40000.0
+    assert reservation["total_price"] == 20000.0
 
     listed = client.get("/reservations/me", headers=auth_headers["driver"])
     assert listed.status_code == 200
@@ -66,48 +62,81 @@ def test_reservations_use_aggregate_parking_capacity(client, auth_headers, parki
     )
     assert updated_lot.status_code == 200
     start = datetime.now(timezone.utc) + timedelta(hours=1)
-    first = client.post(
-        "/reservations/",
-        json=reservation_payload(lot["id"], start, start + timedelta(hours=2)),
-        headers=auth_headers["driver"],
-    )
+    first = client.post("/reservations/", json=reservation_payload(lot["id"]), headers=auth_headers["driver"])
     assert first.status_code == 201
 
     second = client.post(
         "/reservations/",
-        json=reservation_payload(lot["id"], start + timedelta(hours=1), start + timedelta(hours=3)),
+        json=reservation_payload(lot["id"]),
         headers=auth_headers["driver"],
     )
     assert second.status_code == 400
     assert "hết chỗ" in second.json()["detail"]
 
 
-def test_reservation_requires_timezone_and_valid_interval(client, auth_headers, parking_setup):
+def test_reservation_time_is_set_by_server(client, auth_headers, parking_setup):
     lot = parking_setup
-    no_timezone = client.post(
+    response = client.post(
         "/reservations/",
-        json={
-            "parking_lot_id": lot["id"],
-            "license_plate": "30A-12345",
-            "guest_phone": "0900000001",
-            "start_time": "2030-01-01T10:00:00",
-            "end_time": "2030-01-01T11:00:00",
-            "hourly_rate": 20000,
-        },
+        json=reservation_payload(lot["id"]),
         headers=auth_headers["driver"],
     )
-    assert no_timezone.status_code == 400
+    assert response.status_code == 201, response.text
+    reservation = response.json()
+    assert reservation["start_time"] == reservation["end_time"]
 
-    invalid_interval = client.post(
+
+def test_checkout_calculates_payment_from_actual_duration(client, auth_headers, parking_setup, monkeypatch):
+    from app.modules.reservations import crud
+
+    booking_time = datetime.now(timezone.utc) - timedelta(hours=2, minutes=30)
+    clock = {"now": booking_time}
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = clock["now"]
+            return value if tz else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(crud, "datetime", FrozenDateTime)
+    created = client.post(
         "/reservations/",
-        json=reservation_payload(
-            lot["id"],
-            datetime(2030, 1, 1, 12, tzinfo=timezone.utc),
-            datetime(2030, 1, 1, 11, tzinfo=timezone.utc),
-        ),
+        json=reservation_payload(parking_setup["id"]),
         headers=auth_headers["driver"],
     )
-    assert invalid_interval.status_code == 400
+    assert created.status_code == 201, created.text
+    reservation_id = created.json()["id"]
+
+    checked_in = client.post(
+        "/reservations/gate-check-in",
+        json={
+            "booking_code": created.json()["booking_code"],
+            "guest_phone": "0900000001",
+            "license_plate": "30A-12345",
+        },
+        headers=auth_headers["manager"],
+    )
+    assert checked_in.status_code == 200
+
+    clock["now"] = booking_time + timedelta(hours=2, minutes=30)
+    quote = client.get(
+        f"/reservations/{reservation_id}/checkout-quote",
+        headers=auth_headers["manager"],
+    )
+    assert quote.status_code == 200, quote.text
+    assert quote.json()["amount"] == 50000.0
+
+    checked_out = client.put(
+        f"/reservations/{reservation_id}/check-out",
+        json={"payment_method": "CASH", "amount": quote.json()["amount"]},
+        headers=auth_headers["manager"],
+    )
+    assert checked_out.status_code == 200, checked_out.text
+    assert checked_out.json()["total_price"] == 50000.0
+
+    payment = client.get(f"/reservations/{reservation_id}/payment", headers=auth_headers["manager"])
+    assert payment.status_code == 200
+    assert payment.json()["amount"] == 50000.0
 
 
 def test_reservation_lifecycle(client, auth_headers, parking_setup):
@@ -131,9 +160,15 @@ def test_reservation_lifecycle(client, auth_headers, parking_setup):
     assert checked_in.status_code == 200
     assert checked_in.json()["status"] == "CHECKED_IN"
 
+    quote = client.get(
+        f"/reservations/{reservation_id}/checkout-quote",
+        headers=auth_headers["manager"],
+    )
+    assert quote.status_code == 200, quote.text
+
     checked_out = client.put(
         f"/reservations/{reservation_id}/check-out",
-        json={"payment_method": "CASH"},
+        json={"payment_method": "CASH", "amount": quote.json()["amount"]},
         headers=auth_headers["manager"],
     )
     assert checked_out.status_code == 200
@@ -165,9 +200,14 @@ def test_successful_checkout_rewards_driver(client, db, auth_headers, parking_se
         headers=auth_headers["manager"],
     )
     assert checked_in.status_code == 200
+    quote = client.get(
+        f"/reservations/{created.json()['id']}/checkout-quote",
+        headers=auth_headers["manager"],
+    )
+    assert quote.status_code == 200
     checked_out = client.put(
         f"/reservations/{created.json()['id']}/check-out",
-        json={"payment_method": "CASH"},
+        json={"payment_method": "CASH", "amount": quote.json()["amount"]},
         headers=auth_headers["manager"],
     )
     assert checked_out.status_code == 200
@@ -221,14 +261,21 @@ def test_manager_can_create_walk_in_and_checkout(client, auth_headers, parking_s
     )
     assert created.status_code == 201, created.text
     reservation = created.json()
+    assert len(reservation["booking_code"]) == 4
     assert reservation["booking_type"] == "WALK_IN"
     assert reservation["status"] == "CHECKED_IN"
+
+    quote = client.get(
+        f"/reservations/{reservation['id']}/checkout-quote",
+        headers=auth_headers["manager"],
+    )
+    assert quote.status_code == 200, quote.text
 
     checked_out = client.put(
         f"/reservations/{reservation['id']}/check-out",
         json={
             "payment_method": "BANK_TRANSFER",
-            "transaction_reference": "QR-20261002-001",
+            "amount": quote.json()["amount"],
         },
         headers=auth_headers["manager"],
     )
@@ -242,7 +289,8 @@ def test_manager_can_create_walk_in_and_checkout(client, auth_headers, parking_s
     )
     assert payment.status_code == 200, payment.text
     assert payment.json()["amount"] == 20000.0
-    assert payment.json()["transaction_reference"] == "QR-20261002-001"
+    assert payment.json()["payment_method"] == "BANK_TRANSFER"
+    assert "transaction_reference" not in payment.json()
 
 def test_manager_can_list_and_update_owned_reservations(client, auth_headers, parking_setup):
     lot = parking_setup

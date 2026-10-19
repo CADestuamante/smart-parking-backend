@@ -27,14 +27,6 @@ def create_reservation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Điểm uy tín dưới 60, không được đặt chỗ online",
         )
-    if reservation.start_time.tzinfo is None or reservation.end_time.tzinfo is None:
-        raise HTTPException(status_code=400, detail="Thời gian phải bao gồm múi giờ")
-    if reservation.start_time >= reservation.end_time:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Thời gian bắt đầu phải trước thời gian kết thúc"
-        )
-
     try:
         created = crud.create_reservation(db=db, reservation=reservation, user_id=current_user.id)
         try:
@@ -136,6 +128,17 @@ def get_reservation_payment(
         raise HTTPException(status_code=404, detail="Không tìm thấy thanh toán của đơn này")
     return payment
 
+@router.get("/{reservation_id}/checkout-quote", response_model=schemas.CheckoutQuote)
+def get_checkout_quote(
+    reservation_id: int,
+    db: Session = Depends(get_db),
+    manager: User = Depends(require_manager),
+):
+    amount = crud.get_checkout_quote(db, reservation_id=reservation_id, manager_id=manager.id)
+    if amount is None:
+        raise HTTPException(status_code=404, detail="Không thể báo giá đơn này")
+    return {"amount": amount}
+
 @router.get("/{reservation_id}", response_model=schemas.ReservationResponse)
 def get_reservation_detail(
     reservation_id: int,
@@ -179,7 +182,7 @@ def check_out_reservation(
             reservation_id=reservation_id,
             manager_id=current_user.id,
             payment_method=payment.payment_method,
-            transaction_reference=payment.transaction_reference,
+            amount=float(payment.amount),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -14,7 +14,6 @@ class Payment(Base):
     amount: Numeric = Column(Numeric(12, 2), nullable=False)
     payment_method: str = Column(String(20), nullable=False)
     status: str = Column(String(20), default="PAID", nullable=False)
-    transaction_reference: str | None = Column(String(100), nullable=True)
     confirmed_at: datetime = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     reservation = relationship("Reservation", back_populates="payment")

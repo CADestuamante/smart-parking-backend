@@ -54,7 +54,10 @@ def update_lot(lot_id: int, lot: schemas.ParkingLotCreate, db: Session = Depends
     if current_user.role not in {"ADMIN", "MANAGER"}:
         raise HTTPException(status_code=403, detail="Bạn không có quyền cập nhật bãi")
     owner_id = current_user.id if current_user.role == "MANAGER" else None
-    updated_lot = crud.update_parking_lot(db=db, lot_id=lot_id, lot_data=lot, owner_id=owner_id)
+    try:
+        updated_lot = crud.update_parking_lot(db=db, lot_id=lot_id, lot_data=lot, owner_id=owner_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not updated_lot:
         raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe để cập nhật")
     return updated_lot
@@ -78,8 +81,13 @@ def reject_lot(lot_id: int, db: Session = Depends(get_db), admin: User = Depends
     return lot
 
 @router.delete("/lots/{lot_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_lot(lot_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    deleted = crud.delete_parking_lot(db=db, lot_id=lot_id)
+def delete_lot(lot_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    try:
+        deleted = crud.delete_parking_lot(db=db, lot_id=lot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="Không tìm thấy bãi đỗ xe để xóa")
+    record_audit(db, admin.id, "DELETE_PARKING_LOT", "PARKING_LOT", lot_id)
+    db.commit()
     return None

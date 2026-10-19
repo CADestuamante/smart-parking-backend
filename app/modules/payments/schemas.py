@@ -9,7 +9,6 @@ class PaymentResponse(BaseModel):
     amount: float
     payment_method: str
     status: str
-    transaction_reference: str | None
     confirmed_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

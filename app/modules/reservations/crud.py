@@ -32,17 +32,15 @@ def generate_booking_code(db: Session) -> str:
             return code
     raise ValueError("Không thể tạo mã đặt chỗ, vui lòng thử lại")
 
-def check_lot_availability(db: Session, parking_lot_id: int, start_time: datetime, end_time: datetime) -> bool:
+def check_lot_availability(db: Session, parking_lot_id: int) -> bool:
     lot = db.query(ParkingLot).filter(ParkingLot.id == parking_lot_id).first()
     if not lot or lot.status != "APPROVED" or lot.available_slots < 1:
         return False
-    overlapping = db.query(models.Reservation).filter(
+    active_reservations = db.query(models.Reservation).filter(
         models.Reservation.parking_lot_id == parking_lot_id,
         models.Reservation.status.in_(["HOLDING", "CHECKED_IN"]),
-        models.Reservation.start_time < end_time,
-        models.Reservation.end_time > start_time
     ).count()
-    return overlapping < lot.total_slots
+    return active_reservations < lot.total_slots
 
 def create_reservation(db: Session, reservation: schemas.ReservationCreate, user_id: int):
     expire_holding_reservations(db)
@@ -54,20 +52,18 @@ def create_reservation(db: Session, reservation: schemas.ReservationCreate, user
     )
     if not lot or lot.status != "APPROVED":
         raise ValueError("Không tìm thấy bãi đỗ xe đã được duyệt")
-    if not check_lot_availability(db, reservation.parking_lot_id, reservation.start_time, reservation.end_time):
-        raise ValueError("Bãi đỗ xe đã hết chỗ trong khoảng thời gian đã chọn")
+    if not check_lot_availability(db, reservation.parking_lot_id):
+        raise ValueError("Bãi đỗ xe đã hết chỗ")
 
-    duration_seconds = (reservation.end_time - reservation.start_time).total_seconds()
-    duration_hours = max(1.0, round(duration_seconds / 3600, 2))
     rate = reservation.hourly_rate if reservation.hourly_rate is not None else 20000.0
-    total_price = round(duration_hours * float(rate), 2)
+    booking_time = datetime.now(timezone.utc)
 
     db_reservation = models.Reservation(
         user_id=user_id,
         parking_lot_id=reservation.parking_lot_id,
-        start_time=reservation.start_time,
-        end_time=reservation.end_time,
-        total_price=total_price,
+        start_time=booking_time,
+        end_time=booking_time,
+        total_price=round(float(rate), 2),
         status="HOLDING",
         booking_code=generate_booking_code(db),
         license_plate=reservation.license_plate,
@@ -101,6 +97,7 @@ def create_walk_in(db: Session, reservation: schemas.WalkInCreate, manager_id: i
         end_time=now + timedelta(hours=1),
         total_price=rate,
         status="CHECKED_IN",
+        booking_code=generate_booking_code(db),
         license_plate=reservation.license_plate,
         guest_phone=reservation.guest_phone,
         booking_type="WALK_IN",
@@ -194,12 +191,37 @@ def gate_check_in(
     db.refresh(db_res)
     return db_res
 
+def calculate_checkout_amount(reservation: models.Reservation, checkout_time: datetime) -> float:
+    start_time = reservation.start_time
+    if start_time.tzinfo is None:
+        start_time = start_time.replace(tzinfo=timezone.utc)
+
+    hourly_rate = float(reservation.total_price)
+    planned_seconds = (reservation.end_time - reservation.start_time).total_seconds()
+    if planned_seconds > 0:
+        planned_hours = max(1.0, round(planned_seconds / 3600, 2))
+        hourly_rate /= planned_hours
+
+    duration_hours = max(1.0, round((checkout_time - start_time).total_seconds() / 3600, 2))
+    return round(duration_hours * hourly_rate, 2)
+
+
+def get_checkout_quote(db: Session, reservation_id: int, manager_id: int) -> float | None:
+    reservation = db.query(models.Reservation).filter(
+        models.Reservation.id == reservation_id,
+        models.Reservation.status == "CHECKED_IN",
+    ).first()
+    if not reservation or reservation.parking_lot.owner_id != manager_id or reservation.payment is not None:
+        return None
+    return calculate_checkout_amount(reservation, datetime.now(timezone.utc))
+
+
 def check_out(
     db: Session,
     reservation_id: int,
     manager_id: int,
     payment_method: str,
-    transaction_reference: str | None = None,
+    amount: float,
 ):
     db_res = db.query(models.Reservation).filter(
         models.Reservation.id == reservation_id,
@@ -209,7 +231,14 @@ def check_out(
         return None
     if db_res.payment is not None:
         raise ValueError("Đơn này đã có thanh toán")
+    checkout_time = datetime.now(timezone.utc)
+    calculated_amount = calculate_checkout_amount(db_res, checkout_time)
+    if round(amount, 2) != calculated_amount:
+        raise ValueError("Số tiền đã thay đổi, hãy tải lại báo giá trước khi xác nhận")
+
     db_res.status = "COMPLETED"
+    db_res.end_time = checkout_time
+    db_res.total_price = calculated_amount
     db_res.payment_method = payment_method
     db_res.parking_lot.available_slots += 1
     if db_res.user is not None:
@@ -222,7 +251,6 @@ def check_out(
         amount=db_res.total_price,
         payment_method=payment_method,
         status="PAID",
-        transaction_reference=transaction_reference,
     ))
     db.commit()
     db.refresh(db_res)

@@ -33,8 +33,16 @@ def update_parking_lot(db: Session, lot_id: int, lot_data: schemas.ParkingLotCre
     db_lot = get_parking_lot(db, lot_id)
     if not db_lot or owner_id is not None and db_lot.owner_id != owner_id:
         return None
+    from app.modules.reservations.models import Reservation
+    active_reservations = db.query(Reservation).filter(
+        Reservation.parking_lot_id == lot_id,
+        Reservation.status.in_(["HOLDING", "CHECKED_IN"]),
+    ).count()
+    if lot_data.total_slots < active_reservations:
+        raise ValueError("Tổng số chỗ không thể nhỏ hơn số xe đang giữ chỗ hoặc đang đỗ")
     for key, value in lot_data.model_dump(exclude={"status", "available_slots"}).items():
         setattr(db_lot, key, value)
+    db_lot.available_slots = lot_data.total_slots - active_reservations
     db.commit()
     db.refresh(db_lot)
     return db_lot
@@ -43,6 +51,9 @@ def delete_parking_lot(db: Session, lot_id: int):
     db_lot = get_parking_lot(db, lot_id)
     if not db_lot:
         return None
+    from app.modules.reservations.models import Reservation
+    if db.query(Reservation.id).filter(Reservation.parking_lot_id == lot_id).first():
+        raise ValueError("Bãi đã có lịch sử đặt chỗ, không thể xóa để bảo toàn dữ liệu")
     db.delete(db_lot)
     db.commit()
     return db_lot

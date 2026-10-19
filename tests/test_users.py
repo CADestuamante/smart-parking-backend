@@ -80,6 +80,86 @@ def test_admin_can_create_manager_account(client, auth_headers):
     assert response.status_code == 201, response.text
     assert response.json()["role"] == "MANAGER"
 
+def test_admin_can_list_and_update_driver_without_changing_role_or_password(client, auth_headers):
+    listed = client.get("/users/?role=DRIVER", headers=auth_headers["admin"])
+    assert listed.status_code == 200
+    assert listed.json()
+    assert all(driver["role"] == "DRIVER" for driver in listed.json())
+    driver_id = listed.json()[0]["id"]
+
+    updated = client.patch(
+        f"/users/drivers/{driver_id}",
+        json={
+            "full_name": "Updated Driver",
+            "email": "driver@example.com",
+            "phone": "0900000001",
+        },
+        headers=auth_headers["admin"],
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["full_name"] == "Updated Driver"
+    assert updated.json()["role"] == "DRIVER"
+
+    login = client.post(
+        "/users/login",
+        data={"username": "driver@example.com", "password": "driver-password"},
+    )
+    assert login.status_code == 200
+
+def test_admin_cannot_delete_driver_with_reservation_history(client, auth_headers, parking_setup):
+    reservation = client.post(
+        "/reservations/",
+        json={
+            "parking_lot_id": parking_setup["id"],
+            "license_plate": "30A-12345",
+            "guest_phone": "0900000001",
+        },
+        headers=auth_headers["driver"],
+    )
+    assert reservation.status_code == 201, reservation.text
+    driver = client.get("/users/me", headers=auth_headers["driver"]).json()
+
+    deleted = client.delete(f"/users/drivers/{driver['id']}", headers=auth_headers["admin"])
+    assert deleted.status_code == 409
+
+def test_admin_can_lock_and_unlock_driver_account(client, auth_headers):
+    driver = client.get("/users/me", headers=auth_headers["driver"]).json()
+
+    locked = client.patch(
+        f"/users/drivers/{driver['id']}/status",
+        json={"is_active": False},
+        headers=auth_headers["admin"],
+    )
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["is_active"] is False
+
+    blocked_login = client.post(
+        "/users/login",
+        data={"username": "driver@example.com", "password": "driver-password"},
+    )
+    assert blocked_login.status_code == 403
+
+    blocked_old_token = client.get("/users/me", headers=auth_headers["driver"])
+    assert blocked_old_token.status_code == 401
+
+    listed = client.get("/users/?role=DRIVER", headers=auth_headers["admin"])
+    assert listed.status_code == 200
+    assert listed.json()[0]["is_active"] is False
+
+    unlocked = client.patch(
+        f"/users/drivers/{driver['id']}/status",
+        json={"is_active": True},
+        headers=auth_headers["admin"],
+    )
+    assert unlocked.status_code == 200, unlocked.text
+    assert unlocked.json()["is_active"] is True
+
+    restored_login = client.post(
+        "/users/login",
+        data={"username": "driver@example.com", "password": "driver-password"},
+    )
+    assert restored_login.status_code == 200
+
 def test_manager_can_self_register(client):
     response = client.post(
         "/users/manager-register",

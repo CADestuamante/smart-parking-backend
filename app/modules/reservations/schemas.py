@@ -6,16 +6,19 @@ from decimal import Decimal
 class ReservationBase(BaseModel):
     parking_lot_id: int = Field(..., description="ID bãi đỗ xe")
     start_time: datetime = Field(..., description="Thời gian bắt đầu gửi xe")
-    end_time: datetime = Field(..., description="Thời gian dự kiến lấy xe")
+    end_time: Optional[datetime] = Field(None, description="Thời gian checkout thực tế")
     booking_code: Optional[str] = Field(None, min_length=4, max_length=4)
     license_plate: Optional[str] = Field(None, max_length=20)
     guest_phone: Optional[str] = Field(None, max_length=15)
     booking_type: str = Field("ONLINE", pattern="^(ONLINE|WALK_IN)$")
     payment_method: Optional[str] = Field(None, pattern="^(CASH|BANK_TRANSFER)$")
 
-class ReservationCreate(ReservationBase):
+class ReservationCreate(BaseModel):
+    parking_lot_id: int = Field(..., description="ID bãi đỗ xe")
     license_plate: str = Field(..., max_length=20)
     guest_phone: str = Field(..., max_length=15)
+    booking_type: str = Field("ONLINE", pattern="^(ONLINE|WALK_IN)$")
+    payment_method: Optional[str] = Field(None, pattern="^(CASH|BANK_TRANSFER)$")
     hourly_rate: Optional[Decimal] = Field(Decimal("20000.00"), gt=0, description="Giá gửi xe 1 giờ")
 
 class WalkInCreate(BaseModel):
@@ -31,7 +34,10 @@ class GateCheckIn(BaseModel):
 
 class PaymentConfirmation(BaseModel):
     payment_method: str = Field(..., pattern="^(CASH|BANK_TRANSFER)$")
-    transaction_reference: Optional[str] = Field(None, max_length=100)
+    amount: Decimal = Field(..., gt=0)
+
+class CheckoutQuote(BaseModel):
+    amount: float
 
 class ManagerReservationUpdate(BaseModel):
     license_plate: Optional[str] = Field(None, max_length=20)

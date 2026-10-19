@@ -14,7 +14,8 @@ class ParkingLotBase(BaseModel):
     status: str = Field("PENDING", pattern="^(PENDING|APPROVED|REJECTED)$")
 
 class ParkingLotCreate(ParkingLotBase):
-    pass
+    latitude: Optional[float] = Field(None, ge=15.63, le=16.47, description="Vi do trong pham vi ban do mo rong 30 km")
+    longitude: Optional[float] = Field(None, ge=107.62, le=108.63, description="Kinh do trong pham vi ban do mo rong 30 km")
 
 class ParkingLotResponse(ParkingLotBase):
     id: int
