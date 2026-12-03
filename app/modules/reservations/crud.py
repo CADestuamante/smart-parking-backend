@@ -4,6 +4,7 @@ import secrets
 from app.modules.reservations import models, schemas
 from app.modules.parking.models import ParkingLot
 from app.modules.payments.models import Payment
+from app.modules.users.models import ReputationHistory
 
 HOLDING_MINUTES = 15
 NO_SHOW_REPUTATION_PENALTY = 20
@@ -19,10 +20,19 @@ def expire_holding_reservations(db: Session) -> int:
         reservation.status = "EXPIRED"
         reservation.parking_lot.available_slots += 1
         if reservation.user is not None:
+            previous_score = reservation.user.reputation_score
             reservation.user.reputation_score = max(
                 0,
-                reservation.user.reputation_score - NO_SHOW_REPUTATION_PENALTY,
+                previous_score - NO_SHOW_REPUTATION_PENALTY,
             )
+            points_delta = reservation.user.reputation_score - previous_score
+            if points_delta:
+                db.add(ReputationHistory(
+                    user_id=reservation.user_id,
+                    reservation_id=reservation.id,
+                    points_delta=points_delta,
+                    reason="Không check-in trong thời gian giữ chỗ",
+                ))
     return len(reservations)
 
 def generate_booking_code(db: Session) -> str:
@@ -34,7 +44,7 @@ def generate_booking_code(db: Session) -> str:
 
 def check_lot_availability(db: Session, parking_lot_id: int) -> bool:
     lot = db.query(ParkingLot).filter(ParkingLot.id == parking_lot_id).first()
-    if not lot or lot.status != "APPROVED" or lot.available_slots < 1:
+    if not lot or lot.status != "APPROVED" or lot.is_banned or not lot.is_operational or lot.available_slots < 1:
         return False
     active_reservations = db.query(models.Reservation).filter(
         models.Reservation.parking_lot_id == parking_lot_id,
@@ -52,10 +62,14 @@ def create_reservation(db: Session, reservation: schemas.ReservationCreate, user
     )
     if not lot or lot.status != "APPROVED":
         raise ValueError("Không tìm thấy bãi đỗ xe đã được duyệt")
+    if lot.is_banned:
+        raise ValueError("Bãi đỗ xe đã bị ADMIN cấm")
+    if not lot.is_operational:
+        raise ValueError("Bãi đỗ xe đang tạm ngưng kinh doanh")
     if not check_lot_availability(db, reservation.parking_lot_id):
         raise ValueError("Bãi đỗ xe đã hết chỗ")
 
-    rate = reservation.hourly_rate if reservation.hourly_rate is not None else 20000.0
+    rate = lot.hourly_rate
     booking_time = datetime.now(timezone.utc)
 
     db_reservation = models.Reservation(
@@ -86,11 +100,13 @@ def create_walk_in(db: Session, reservation: schemas.WalkInCreate, manager_id: i
         ParkingLot.id == reservation.parking_lot_id,
         ParkingLot.owner_id == manager_id,
         ParkingLot.status == "APPROVED",
+        ParkingLot.is_banned.is_(False),
+        ParkingLot.is_operational.is_(True),
     ).with_for_update().first()
     if not lot or lot.available_slots < 1:
-        raise ValueError("Bãi đỗ của bạn đã hết chỗ hoặc chưa được duyệt")
+        raise ValueError("Bãi đỗ của bạn đã hết chỗ, bị cấm hoặc đang tạm ngưng")
     now = datetime.now(timezone.utc)
-    rate = float(reservation.hourly_rate or 20000)
+    rate = float(lot.hourly_rate)
     db_reservation = models.Reservation(
         parking_lot_id=lot.id,
         start_time=now,
@@ -242,10 +258,19 @@ def check_out(
     db_res.payment_method = payment_method
     db_res.parking_lot.available_slots += 1
     if db_res.user is not None:
+        previous_score = db_res.user.reputation_score
         db_res.user.reputation_score = min(
             100,
-            db_res.user.reputation_score + CHECKOUT_REPUTATION_REWARD,
+            previous_score + CHECKOUT_REPUTATION_REWARD,
         )
+        points_delta = db_res.user.reputation_score - previous_score
+        if points_delta:
+            db.add(ReputationHistory(
+                user_id=db_res.user_id,
+                reservation_id=db_res.id,
+                points_delta=points_delta,
+                reason="Hoàn tất gửi xe và checkout",
+            ))
     db.add(Payment(
         reservation_id=db_res.id,
         amount=db_res.total_price,

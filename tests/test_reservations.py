@@ -6,7 +6,6 @@ def reservation_payload(parking_lot_id):
         "parking_lot_id": parking_lot_id,
         "license_plate": "30A-12345",
         "guest_phone": "0900000001",
-        "hourly_rate": "20000.00",
     }
 
 
@@ -24,29 +23,51 @@ def test_create_and_list_my_reservation(client, auth_headers, parking_setup):
     assert reservation["status"] == "HOLDING"
     assert len(reservation["booking_code"]) == 4
     assert reservation["total_price"] == 20000.0
+    assert reservation["parking_lot_name"] == lot["name"]
 
     listed = client.get("/reservations/me", headers=auth_headers["driver"])
     assert listed.status_code == 200
     assert len(listed.json()) == 1
+    assert listed.json()[0]["parking_lot_name"] == lot["name"]
 
-def test_online_booking_sends_confirmation_email(client, auth_headers, parking_setup, monkeypatch):
-    from app.modules.reservations import router as reservation_router
+def test_reservation_keeps_hourly_rate_snapshot_after_lot_price_changes(client, auth_headers, parking_setup):
+    lot = parking_setup
+    price_update = client.put(
+        f"/parking/lots/{lot['id']}",
+        json={**lot, "hourly_rate": "15000.00"},
+        headers=auth_headers["manager"],
+    )
+    assert price_update.status_code == 200, price_update.text
 
-    sent = {}
-
-    def fake_send_booking_confirmation(**kwargs):
-        sent.update(kwargs)
-
-    monkeypatch.setattr(reservation_router, "send_booking_confirmation", fake_send_booking_confirmation)
-    response = client.post(
+    first = client.post(
         "/reservations/",
-        json=reservation_payload(parking_setup["id"]),
+        json=reservation_payload(lot["id"]),
         headers=auth_headers["driver"],
     )
-    assert response.status_code == 201, response.text
-    assert sent["recipient"] == "driver@example.com"
-    assert sent["booking_code"] == response.json()["booking_code"]
+    assert first.status_code == 201, first.text
+    assert first.json()["total_price"] == 15000.0
 
+    price_update = client.put(
+        f"/parking/lots/{lot['id']}",
+        json={**lot, "hourly_rate": "25000.00"},
+        headers=auth_headers["manager"],
+    )
+    assert price_update.status_code == 200, price_update.text
+
+    old_reservation = client.get(
+        f"/reservations/{first.json()['id']}",
+        headers=auth_headers["driver"],
+    )
+    assert old_reservation.status_code == 200
+    assert old_reservation.json()["total_price"] == 15000.0
+
+    second = client.post(
+        "/reservations/",
+        json=reservation_payload(lot["id"]),
+        headers=auth_headers["driver"],
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["total_price"] == 25000.0
 
 def test_reservations_use_aggregate_parking_capacity(client, auth_headers, parking_setup):
     lot = parking_setup
@@ -213,6 +234,11 @@ def test_successful_checkout_rewards_driver(client, db, auth_headers, parking_se
     assert checked_out.status_code == 200
     profile = client.get("/users/me", headers=auth_headers["driver"])
     assert profile.json()["reputation_score"] == 90
+    history = client.get("/users/me/reputation-history", headers=auth_headers["driver"])
+    assert history.status_code == 200
+    assert history.json()["reputation_score"] == 90
+    assert history.json()["entries"][0]["points_delta"] == 10
+    assert history.json()["entries"][0]["reason"] == "Hoàn tất gửi xe và checkout"
 
 def test_online_check_in_rejects_wrong_license_plate(client, auth_headers, parking_setup):
     created = client.post(
@@ -347,6 +373,10 @@ def test_expired_holding_releases_slot_and_reduces_reputation(
     assert lot_after.json()["available_slots"] == lot["total_slots"]
     profile = client.get("/users/me", headers=auth_headers["driver"])
     assert profile.json()["reputation_score"] == 80
+    history = client.get("/users/me/reputation-history", headers=auth_headers["driver"])
+    assert history.status_code == 200
+    assert history.json()["entries"][0]["points_delta"] == -20
+    assert history.json()["entries"][0]["reason"] == "Không check-in trong thời gian giữ chỗ"
 
 def test_driver_below_60_reputation_cannot_book_online(client, db, auth_headers, parking_setup):
     from app.modules.users.models import User
@@ -361,3 +391,81 @@ def test_driver_below_60_reputation_cannot_book_online(client, db, auth_headers,
     )
     assert response.status_code == 403
     assert "dưới 60" in response.json()["detail"]
+
+
+def test_manager_cannot_access_or_operate_on_another_managers_reservation(
+    client, auth_headers, other_manager_headers, parking_setup,
+):
+    created = client.post(
+        "/reservations/",
+        json=reservation_payload(parking_setup["id"]),
+        headers=auth_headers["driver"],
+    )
+    assert created.status_code == 201, created.text
+    reservation = created.json()
+    reservation_id = reservation["id"]
+
+    listed = client.get("/reservations/manage", headers=other_manager_headers)
+    assert listed.status_code == 200
+    assert all(item["id"] != reservation_id for item in listed.json())
+    updated = client.patch(
+        f"/reservations/{reservation_id}/manage",
+        json={"license_plate": "UNAUTHORIZED"},
+        headers=other_manager_headers,
+    )
+    assert updated.status_code == 404
+    checked_in = client.put(
+        f"/reservations/{reservation_id}/check-in", headers=other_manager_headers,
+    )
+    assert checked_in.status_code == 400
+    gate_check_in = client.post(
+        "/reservations/gate-check-in",
+        json={
+            "booking_code": reservation["booking_code"],
+            "guest_phone": reservation["guest_phone"],
+            "license_plate": reservation["license_plate"],
+        },
+        headers=other_manager_headers,
+    )
+    assert gate_check_in.status_code == 400
+    walk_in = client.post(
+        "/reservations/walk-in",
+        json={"parking_lot_id": parking_setup["id"], "license_plate": "OTHER-1"},
+        headers=other_manager_headers,
+    )
+    assert walk_in.status_code == 400
+
+    owner_check_in = client.put(
+        f"/reservations/{reservation_id}/check-in", headers=auth_headers["manager"],
+    )
+    assert owner_check_in.status_code == 200
+    assert owner_check_in.json()["license_plate"] == reservation["license_plate"]
+    quote = client.get(
+        f"/reservations/{reservation_id}/checkout-quote", headers=auth_headers["manager"],
+    )
+    assert quote.status_code == 200
+    other_quote = client.get(
+        f"/reservations/{reservation_id}/checkout-quote", headers=other_manager_headers,
+    )
+    assert other_quote.status_code == 404
+    checkout = client.put(
+        f"/reservations/{reservation_id}/check-out",
+        json={"payment_method": "CASH", "amount": quote.json()["amount"]},
+        headers=other_manager_headers,
+    )
+    assert checkout.status_code == 400
+
+    owner_checkout = client.put(
+        f"/reservations/{reservation_id}/check-out",
+        json={"payment_method": "CASH", "amount": quote.json()["amount"]},
+        headers=auth_headers["manager"],
+    )
+    assert owner_checkout.status_code == 200
+    other_payment = client.get(
+        f"/reservations/{reservation_id}/payment", headers=other_manager_headers,
+    )
+    assert other_payment.status_code == 404
+    owner_payment = client.get(
+        f"/reservations/{reservation_id}/payment", headers=auth_headers["manager"],
+    )
+    assert owner_payment.status_code == 200

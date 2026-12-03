@@ -122,6 +122,15 @@ def create_managed_user(
 def get_me(current_user: models.User = Depends(get_current_user)):
     return current_user
 
+@router.get("/me/reputation-history", response_model=schemas.DriverReputationHistoryResponse)
+def get_my_reputation_history(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if current_user.role != "DRIVER":
+        raise HTTPException(status_code=403, detail="Lịch sử điểm chỉ dành cho tài xế")
+    return crud.get_reputation_history(db, current_user.id)
+
 @router.get("/", response_model=List[schemas.UserResponse])
 def read_users(
     skip: int = 0,

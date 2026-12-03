@@ -65,6 +65,15 @@ def test_authenticated_user_can_read_profile(client, auth_headers):
     assert response.status_code == 200
     assert response.json()["email"] == "driver@example.com"
 
+def test_reputation_history_is_only_available_to_drivers(client, auth_headers):
+    driver_history = client.get("/users/me/reputation-history", headers=auth_headers["driver"])
+    assert driver_history.status_code == 200
+    assert driver_history.json()["reputation_score"] == 100
+    assert driver_history.json()["entries"] == []
+
+    admin_history = client.get("/users/me/reputation-history", headers=auth_headers["admin"])
+    assert admin_history.status_code == 403
+
 def test_admin_can_create_manager_account(client, auth_headers):
     response = client.post(
         "/users/manage",

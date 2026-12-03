@@ -41,6 +41,7 @@ def db():
     session = TestingSessionLocal()
     try:
         session.query(audit_models.AuditLog).delete()
+        session.query(user_models.ReputationHistory).delete()
         session.query(payment_models.Payment).delete()
         session.query(reservation_models.Reservation).delete()
         session.query(parking_models.ParkingLot).delete()
@@ -112,6 +113,26 @@ def auth_headers(client, users):
         "admin": login("admin@example.com", "admin-password"),
         "manager": login("manager@example.com", "manager-password"),
     }
+
+
+@pytest.fixture()
+def other_manager_headers(client, auth_headers):
+    registration = client.post(
+        "/users/manager-register",
+        json={
+            "full_name": "Other Manager",
+            "phone": "0900000099",
+            "email": "other-manager@example.com",
+            "password": "other-manager-password",
+        },
+    )
+    assert registration.status_code == 201, registration.text
+    login = client.post(
+        "/users/login",
+        data={"username": "other-manager@example.com", "password": "other-manager-password"},
+    )
+    assert login.status_code == 200, login.text
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
 @pytest.fixture()

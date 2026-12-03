@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
+from decimal import Decimal
 
 # --- PARKING LOT SCHEMAS ---
 class ParkingLotBase(BaseModel):
@@ -11,6 +12,7 @@ class ParkingLotBase(BaseModel):
     longitude: Optional[float] = None
     total_slots: int = Field(0, ge=0)
     available_slots: int = Field(0, ge=0)
+    hourly_rate: Decimal = Field(Decimal("20000.00"), gt=0)
     status: str = Field("PENDING", pattern="^(PENDING|APPROVED|REJECTED)$")
 
 class ParkingLotCreate(ParkingLotBase):
@@ -19,8 +21,33 @@ class ParkingLotCreate(ParkingLotBase):
 
 class ParkingLotResponse(ParkingLotBase):
     id: int
+    is_banned: bool
+    is_operational: bool
     district: Optional[str] = None
     owner_id: Optional[int] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+class ParkingLotBanUpdate(BaseModel):
+    is_banned: bool
+
+class ParkingLotOperationalUpdate(BaseModel):
+    is_operational: bool
+
+class ParkingLotManagerRequestCreate(BaseModel):
+    request_type: Literal["BAN_APPEAL", "REVIEW_REMINDER"]
+    message: str | None = Field(None, max_length=1000)
+
+class ParkingLotManagerRequestResponse(BaseModel):
+    id: int
+    parking_lot_id: int
+    parking_lot_name: str
+    manager_name: str
+    request_type: Literal["BAN_APPEAL", "REVIEW_REMINDER"]
+    message: str | None
+    status: Literal["OPEN", "RESOLVED"]
+    created_at: datetime
+
+class ParkingLotManagerRequestResolve(BaseModel):
+    status: Literal["RESOLVED"] = "RESOLVED"

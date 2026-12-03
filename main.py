@@ -35,6 +35,25 @@ def ensure_user_active_column() -> None:
 ensure_user_active_column()
 
 
+def ensure_parking_banned_column() -> None:
+    inspector = inspect(engine)
+    if not inspector.has_table("parking_lots"):
+        return
+    columns = {column["name"] for column in inspector.get_columns("parking_lots")}
+    if "is_banned" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE parking_lots ADD COLUMN is_banned BOOLEAN NOT NULL DEFAULT FALSE"))
+    if "hourly_rate" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE parking_lots ADD COLUMN hourly_rate NUMERIC(12, 2) NOT NULL DEFAULT 20000.00"))
+    if "is_operational" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE parking_lots ADD COLUMN is_operational BOOLEAN NOT NULL DEFAULT TRUE"))
+
+
+ensure_parking_banned_column()
+
+
 def reset_postgres_sequences() -> None:
     db = SessionLocal()
     try:

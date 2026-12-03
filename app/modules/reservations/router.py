@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-import logging
 from sqlalchemy.orm import Session
 from typing import List
 
@@ -9,10 +8,8 @@ from app.modules.users.models import User
 from app.modules.reservations import crud, schemas
 from app.modules.payments import schemas as payment_schemas
 from app.modules.audit.crud import record_audit
-from app.core.email import send_booking_confirmation
 
 router = APIRouter(prefix="/reservations", tags=["Reservations"])
-logger = logging.getLogger(__name__)
 
 @router.post("/", response_model=schemas.ReservationResponse, status_code=status.HTTP_201_CREATED)
 def create_reservation(
@@ -29,16 +26,6 @@ def create_reservation(
         )
     try:
         created = crud.create_reservation(db=db, reservation=reservation, user_id=current_user.id)
-        try:
-            send_booking_confirmation(
-                recipient=current_user.email,
-                booking_code=created.booking_code,
-                parking_name=created.parking_lot.name,
-                parking_address=created.parking_lot.address,
-                license_plate=created.license_plate,
-            )
-        except Exception:
-            logger.exception("Không thể gửi email mã đặt chỗ cho reservation %s", created.id)
         return created
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

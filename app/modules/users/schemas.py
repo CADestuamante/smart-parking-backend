@@ -30,6 +30,18 @@ class UserResponse(UserBase):
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
+class ReputationChangeResponse(BaseModel):
+    id: int
+    reservation_id: Optional[int]
+    points_delta: int
+    reason: str
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+class DriverReputationHistoryResponse(BaseModel):
+    reputation_score: int
+    entries: list[ReputationChangeResponse]
+
 # Schemas dành riêng cho JWT Token
 class Token(BaseModel):
     access_token: str

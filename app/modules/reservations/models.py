@@ -25,6 +25,10 @@ class Reservation(Base):
     parking_lot = relationship("ParkingLot", back_populates="reservations")
     payment = relationship("Payment", back_populates="reservation", uselist=False)
 
+    @property
+    def parking_lot_name(self) -> str:
+        return self.parking_lot.name
+
     __table_args__ = (
         UniqueConstraint("booking_code", name="uq_reservations_booking_code"),
     )

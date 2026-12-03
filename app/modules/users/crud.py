@@ -23,6 +23,19 @@ def get_users(db: Session, skip: int = 0, limit: int = 100, role: str | None = N
 def get_user_by_id(db: Session, user_id: int):
     return db.query(models.User).filter(models.User.id == user_id).first()
 
+def get_reputation_history(db: Session, user_id: int, limit: int = 100):
+    user = get_user_by_id(db, user_id)
+    if not user:
+        return None
+    entries = (
+        db.query(models.ReputationHistory)
+        .filter(models.ReputationHistory.user_id == user_id)
+        .order_by(models.ReputationHistory.created_at.desc(), models.ReputationHistory.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return {"reputation_score": user.reputation_score, "entries": entries}
+
 def update_user(db: Session, user_id: int, user_data: schemas.UserCreate):
     db_user = get_user_by_id(db, user_id)
     if not db_user:

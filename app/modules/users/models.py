@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, CheckConstraint, Column, Integer, String, DateTime
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 from app.core.database import Base
@@ -23,3 +23,14 @@ class User(Base):
 
     reservations = relationship("Reservation", back_populates="user")
     parking_lots = relationship("ParkingLot", back_populates="owner")
+
+
+class ReputationHistory(Base):
+    __tablename__ = "reputation_history"
+
+    id: int = Column(Integer, primary_key=True, index=True)
+    user_id: int = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    reservation_id: int | None = Column(Integer, ForeignKey("reservations.id"), nullable=True)
+    points_delta: int = Column(Integer, nullable=False)
+    reason: str = Column(String(120), nullable=False)
+    created_at: datetime = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
